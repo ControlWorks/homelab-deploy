@@ -1,0 +1,13 @@
+.venv*/
+__pycache__/
+*.py[cod]
+dist/
+build/
+*.spec
+.env
+*.log
+*.tgz
+homelab.json
+compose.json
+media/
+backups/
