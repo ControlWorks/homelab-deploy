@@ -1,0 +1,37 @@
+name: HomeLab checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  unit:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11','3.12']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+      - run: python -m compileall -q homelab launch_gui.py
+  package-windows:
+    runs-on: windows-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-build.txt
+      - run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name HomeLabDeploy --collect-all PySide6 launch_gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HomeLabDeploy-Windows-unsigned
+          path: |
+            dist/HomeLabDeploy
+            docs
+            Prepare-Windows.ps1
+            README.md
