@@ -1,0 +1,292 @@
+"""Windows desktop deployment console. No administrator privileges by default."""
+from __future__ import annotations
+import sys
+from pathlib import Path
+from datetime import datetime
+import os
+
+from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QLabel, QPushButton, QCheckBox, QLineEdit, QFileDialog, QPlainTextEdit,
+    QScrollArea, QFrame, QTabWidget, QMessageBox, QComboBox, QInputDialog
+)
+
+from .catalog import SERVICES, DEFAULTS, ADMIN_LINKS
+from .cli import default_root
+from .engine import Settings, DeployError, plan, deploy, action, backup, load_settings
+
+STYLE = """
+QMainWindow,QWidget { background:#f5f6f8; color:#16263a; font-family:'Segoe UI'; font-size:13px; }
+QFrame#header { background:#14283d; border-radius:12px; }
+QLabel#heading { background:transparent; color:white; font-size:25px; font-weight:700; }
+QLabel#subtitle { background:transparent; color:#b7cadc; font-size:12px; }
+QLabel#section { color:#14283d; font-size:16px; font-weight:700; }
+QLabel#hint { color:#56667a; font-size:12px; }
+QFrame#panel { background:white; border:1px solid #dce2e9; border-radius:9px; }
+QLineEdit,QComboBox,QPlainTextEdit { background:white; border:1px solid #cbd4df; border-radius:6px; padding:8px; }
+QPlainTextEdit { font-family:Consolas; font-size:12px; }
+QPushButton { background:white; border:1px solid #becbd8; border-radius:6px; padding:9px 14px; font-weight:600; }
+QPushButton:hover { background:#e6eff6; }
+QPushButton#primary { background:#166b80; color:white; border:1px solid #166b80; }
+QPushButton#primary:hover { background:#10576b; }
+QPushButton:disabled { color:#8796a6; background:#e5e9ef; }
+QCheckBox { spacing:7px; padding:4px; }
+QTabWidget::pane { border:1px solid #dce2e9; border-radius:8px; background:white; }
+QTabBar::tab { background:#e6ebf1; padding:10px 22px; margin-right:3px; border-top-left-radius:6px; border-top-right-radius:6px; }
+QTabBar::tab:selected { background:white; color:#12687c; font-weight:700; }
+"""
+
+class Worker(QThread):
+    output = Signal(str)
+    outcome = Signal(bool, str)
+
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+
+    def run(self):
+        try:
+            self.callback(self.output.emit)
+            self.outcome.emit(True, "Operation completed. Check output and service readiness.")
+        except Exception as exc:
+            self.outcome.emit(False, str(exc))
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("HomeLab Deploy 1.0")
+        self.resize(1060, 790)
+        self.setMinimumSize(870, 700)
+        self.worker = None
+        self.history = None
+        self.checks = {}
+        self.buttons = []
+        body = QWidget()
+        shell = QVBoxLayout(body)
+        shell.setContentsMargins(22, 18, 22, 18)
+        shell.setSpacing(13)
+        head = QFrame(objectName="header")
+        hl = QVBoxLayout(head); hl.setContentsMargins(22,16,22,16)
+        hl.addWidget(QLabel("HomeLab Deploy", objectName="heading"))
+        hl.addWidget(QLabel("Windows 11  •  Reproducible infrastructure  •  Version 1.0", objectName="subtitle"))
+        shell.addWidget(head)
+        self.tabs = QTabWidget()
+        shell.addWidget(self.tabs, 1)
+        self.build_deploy()
+        self.build_manage()
+        self.build_onboarding()
+        self.status = QLabel("Ready — preview makes no changes.", objectName="hint")
+        shell.addWidget(self.status)
+        self.setCentralWidget(body)
+
+    def label(self, text, layout):
+        layout.addWidget(QLabel(text, objectName="section"))
+
+    def hint(self, text, layout):
+        lab = QLabel(text, objectName="hint"); lab.setWordWrap(True); layout.addWidget(lab)
+
+    def button(self, title, callback, layout, primary=False):
+        btn = QPushButton(title)
+        if primary: btn.setObjectName("primary")
+        btn.clicked.connect(callback)
+        layout.addWidget(btn)
+        self.buttons.append(btn)
+        return btn
+
+    def browse(self, edit):
+        chosen = QFileDialog.getExistingDirectory(self, "Select directory", edit.text())
+        if chosen: edit.setText(chosen)
+
+    def path_field(self, layout, label, initial):
+        layout.addWidget(QLabel(label))
+        row=QHBoxLayout()
+        field=QLineEdit(str(initial)); row.addWidget(field,1)
+        self.button("Browse…", lambda: self.browse(field), row)
+        layout.addLayout(row)
+        return field
+
+    def build_deploy(self):
+        page=QWidget(); outer=QHBoxLayout(page); outer.setContentsMargins(17,14,17,14)
+        left=QVBoxLayout(); left.setSpacing(9); right=QVBoxLayout()
+        outer.addLayout(left, 5); outer.addLayout(right, 5)
+        self.label("Deployment settings", left)
+        self.root = self.path_field(left,"Deployment folder",default_root())
+        self.media = self.path_field(left,"Media folder",default_root() / "media")
+        self.root.editingFinished.connect(self.refresh_media)
+        self.button("Open existing deployment", self.open_existing, left)
+        left.addWidget(QLabel("Timezone (IANA)"))
+        self.tz = QLineEdit("America/New_York"); left.addWidget(self.tz)
+        self.lan_plex = QCheckBox("Allow Plex on this laptop's LAN IPv4")
+        self.lan_dns = QCheckBox("Allow AdGuard DNS on LAN IPv4 (opt-in)")
+        left.addWidget(self.lan_plex); left.addWidget(self.lan_dns)
+        self.ip = QLineEdit(); self.ip.setPlaceholderText("Private IPv4, e.g. 192.168.1.50"); left.addWidget(self.ip)
+        self.hint("Administrative web interfaces stay on localhost. Router DNS and firewall are never changed.", left)
+        self.label("Choose services", right)
+        scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content=QWidget(); grid=QVBoxLayout(content); grid.setContentsMargins(4,0,4,0); grid.setSpacing(2)
+        for key, app in SERVICES.items():
+            check=QCheckBox(app.title)
+            check.setToolTip(app.description)
+            check.setChecked(key in DEFAULTS)
+            self.checks[key]=check
+            grid.addWidget(check)
+        grid.addStretch()
+        scroll.setWidget(content); right.addWidget(scroll,1)
+        self.hint("PlexTraktSync and iSponsorBlockTV are staged until paired. Tailscale is installed separately as a Windows client.", right)
+        self.hint("Optional download clients are independent; Prowlarr can search without either.", right)
+        row=QHBoxLayout(); self.button("Preview plan", self.preview, row); self.button("Deploy", self.install, row, True); left.addLayout(row)
+        left.addStretch()
+        self.tabs.addTab(page,"Deploy")
+
+    def refresh_media(self):
+        if self.media.text() == str(default_root() / "media"):
+            self.media.setText(str(Path(self.root.text()) / "media"))
+
+    def build_manage(self):
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(17,14,17,14)
+        self.label("Project operations", layout)
+        self.hint("Commands target only the project in the deployment folder. Removing containers preserves media and app state.", layout)
+        row=QHBoxLayout()
+        for label, verb in [("Status","status"),("Start","start"),("Stop","stop"),("Update","update"),("Remove containers","remove")]:
+            self.button(label, lambda checked=False,v=verb:self.manage(v), row)
+        layout.addLayout(row)
+        row=QHBoxLayout(); self.button("Back up configuration…", self.do_backup, row)
+        self.button("Save displayed output…", self.save_output, row); layout.addLayout(row)
+        self.output=QPlainTextEdit(); self.output.setReadOnly(True)
+        self.output.setPlaceholderText("Preview your plan or run an operation to see details.")
+        layout.addWidget(self.output,1)
+        self.tabs.addTab(page,"Operations & logs")
+
+    def build_onboarding(self):
+        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(17,14,17,14)
+        self.label("Open services",layout)
+        self.hint("Open after deployment. These links are for this laptop only; check Status to confirm whether a service is running.",layout)
+        grid=QGridLayout()
+        for i,(key,url) in enumerate(ADMIN_LINKS.items()):
+            btn=QPushButton(SERVICES[key].title)
+            btn.clicked.connect(lambda checked=False, u=url:QDesktopServices.openUrl(QUrl(u)))
+            grid.addWidget(btn,i//3,i%3); self.buttons.append(btn)
+        layout.addLayout(grid)
+        self.button("AdGuard admin (after wizard: internal port 80)", lambda:QDesktopServices.openUrl(QUrl("http://127.0.0.1:8081")),layout)
+        self.button("Connect Prowlarr to Radarr/Sonarr…",self.connect_arr,layout)
+        self.label("Initial authorization",layout)
+        self.hint("Plex: claim and add /data/movies, /data/tv. Radarr/Sonarr: create authentication and root folders. Prowlarr: add authorized indexers and connect apps using their own API keys. Pulsarr and SuggestArr: complete their onboarding. Uptime Kuma: create account and monitors.", layout)
+        self.hint("For PlexTraktSync or iSponsorBlockTV, follow docs/FIRST-RUN.md in the package, then activate the service here. Avoid sharing tokens or backup archives.", layout)
+        row=QHBoxLayout()
+        self.staged=QComboBox(); self.staged.addItems(["plextraktsync","isponsorblocktv"])
+        row.addWidget(self.staged); self.button("Activate after setup",self.activate,row); layout.addLayout(row)
+        layout.addStretch()
+        self.tabs.addTab(page,"Onboarding")
+
+    def settings(self):
+        return Settings(Path(self.root.text()), Path(self.media.text()),
+                        tuple(k for k,v in self.checks.items() if v.isChecked()),self.tz.text().strip(),
+                        self.ip.text().strip(),self.lan_plex.isChecked(),self.lan_dns.isChecked()).validated()
+
+    def open_existing(self):
+        try:
+            s=load_settings(Path(self.root.text()))
+            self.root.setText(str(s.root)); self.media.setText(str(s.media));self.tz.setText(s.tz);self.ip.setText(s.lan_ip)
+            self.lan_dns.setChecked(s.lan_dns);self.lan_plex.setChecked(s.lan_plex)
+            for k,check in self.checks.items():check.setChecked(k in s.services)
+            self.status.setText("Loaded existing deployment settings.")
+        except Exception as e: self.error(str(e))
+
+    def error(self,msg):
+        QMessageBox.warning(self,"HomeLab Deploy",msg)
+
+    def preview(self):
+        try:
+            self.output.setPlainText(plan(self.settings()))
+            self.tabs.setCurrentIndex(1)
+            self.status.setText("Plan ready. No files created or services changed.")
+        except Exception as e: self.error(str(e))
+
+    def confirm(self,title,detail):
+        return QMessageBox.question(self,title,detail,QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
+
+    def install(self):
+        try:
+            s=self.settings()
+            summary=plan(s)
+        except Exception as e:
+            self.error(str(e));return
+        if self.confirm("Confirm deployment",f"Deploy {len(s.services)} services into {s.root}?\nDocker Desktop must be running. Existing unrelated services won't be stopped."):
+            self.output.setPlainText(summary)
+            self.launch(lambda log:deploy(s,log))
+
+    def manage(self,verb):
+        root=Path(self.root.text())
+        if verb in {"stop","remove","update"} and not self.confirm("Confirm "+verb,"Apply this operation to the managed project only? Back up before updating."):
+            return
+        self.launch(lambda log:action(root,verb,log))
+
+    def activate(self):
+        root=Path(self.root.text()); key=self.staged.currentText()
+        if self.confirm("Activate staged service",f"Have you finished {key} authorization or device pairing?"):
+            self.launch(lambda log:action(root,"activate",log,key))
+
+    def connect_arr(self):
+        from .integrations import connect
+        try:
+            s=load_settings(Path(self.root.text()))
+        except Exception as e:
+            self.error(str(e));return
+        apps=[k for k in ("radarr","sonarr") if k in s.services]
+        if "prowlarr" not in s.services or not apps:
+            self.error("Deploy Prowlarr and at least one of Radarr/Sonarr first.");return
+        if not self.confirm("Connect local apps","Add missing library root folders and Prowlarr connections using the selected deployment. Existing connections will not be replaced. API keys remain in memory only in this installer."):return
+        pk,ok=QInputDialog.getText(self,"Prowlarr","API key (Settings → General)",QLineEdit.EchoMode.Password)
+        if not ok or not pk:return
+        keys={}
+        for name in apps:
+            key,ok=QInputDialog.getText(self,name.capitalize(),"API key (Settings → General)",QLineEdit.EchoMode.Password)
+            if not ok or not key:return
+            keys[name]=key
+        self.launch(lambda log:connect(s.root,pk,keys,log))
+
+    def do_backup(self):
+        dest=QFileDialog.getExistingDirectory(self,"Choose separate backup destination")
+        if not dest: return
+        if self.confirm("Back up configuration","This temporarily stops managed services, copies their app state, and restarts services that were running. Archives contain credentials and must remain private. Media is not included."):
+            root=Path(self.root.text()); self.launch(lambda log:backup(root,Path(dest),log))
+
+    def launch(self,callback):
+        if self.worker and self.worker.isRunning():return
+        self.tabs.setCurrentIndex(1)
+        self.output.appendPlainText("\n"+datetime.now().isoformat(timespec="seconds")+" • Operation started")
+        for btn in self.buttons:btn.setEnabled(False)
+        self.status.setText("Working… Docker output appears when each command exits.")
+        self.worker=Worker(callback)
+        self.worker.output.connect(self.output.appendPlainText)
+        self.worker.outcome.connect(self.finished)
+        self.worker.start()
+
+    def finished(self,ok,msg):
+        for btn in self.buttons:btn.setEnabled(True)
+        self.output.appendPlainText(("DONE: " if ok else "ERROR: ")+msg)
+        self.status.setText(msg)
+        if not ok: self.error(msg)
+
+    def save_output(self):
+        out,_=QFileDialog.getSaveFileName(self,"Save private operation log","homelab-log.txt","Text (*.txt)")
+        if out:
+            try:Path(out).write_text(self.output.toPlainText(),encoding="utf-8")
+            except OSError as e:self.error(str(e))
+
+    def closeEvent(self,event):
+        if self.worker and self.worker.isRunning():
+            self.error("Wait for the current operation to finish before closing.");event.ignore()
+        else:event.accept()
+
+def main():
+    app=QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    win=Main();win.show()
+    return app.exec()
+
+if __name__=="__main__":
+    sys.exit(main())
