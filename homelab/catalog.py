@@ -22,12 +22,20 @@ SERVICES = {
     "rdtclient": Service("RDTClient (optional)", "rogerfar/rdtclient:latest", 6500, "Debrid client; verify this matches your provider/client", (("rdt_db", "/data/db"),)),
     "adguard": Service("AdGuard Home", "adguard/adguardhome:latest", 3000, "DNS filtering; no router changes", (("adguard_conf", "/opt/adguardhome/conf"), ("adguard_work", "/opt/adguardhome/work")), "Network"),
     "uptime": Service("Uptime Kuma", "louislam/uptime-kuma:2", 3001, "Service availability and alerts", (("uptime_data", "/app/data"),), "Infrastructure"),
+    "autokuma": Service("AutoKuma", "ghcr.io/bigboot/autokuma:2.0.0", None, "Create Uptime Kuma monitors from generated files; requires Kuma login", (("autokuma_data", "/data"),), "Infrastructure", True),
     "homepage": Service("Homepage", "ghcr.io/gethomepage/homepage:latest", 3000, "Local dashboard", (), "Infrastructure"),
     "plextraktsync": Service("PlexTraktSync", "ghcr.io/taxel/plextraktsync:latest", None, "Account login before background sync", (("trakt_config", "/app/config"),), "Media", True),
     "isponsorblocktv": Service("iSponsorBlockTV", "ghcr.io/dmunozv04/isponsorblocktv:latest", None, "Pair your TV before starting", (("sponsor_data", "/app/data"),), "Network", True),
 }
-DEFAULTS = ("plex", "radarr", "sonarr", "prowlarr", "pulsarr", "suggestarr", "adguard", "uptime", "homepage")
+PRESETS = {
+    "Lightweight media": ("plex","radarr","sonarr","prowlarr","homepage"),
+    "Media server": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","qbittorrent","uptime","autokuma","homepage"),
+    "Network essentials": ("adguard","uptime","autokuma","homepage","isponsorblocktv"),
+    "Complete home lab": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","qbittorrent","adguard","uptime","autokuma","homepage","plextraktsync","isponsorblocktv"),
+}
+DEFAULTS = PRESETS["Media server"]
 HOST_PORTS = {k: s.port for k, s in SERVICES.items() if s.port}
+HOST_PORTS["adguard_admin"] = 8081
 HOST_PORTS["adguard"] = 3002  # upstream setup port 3000; avoid Homepage conflict
 ADMIN_LINKS = {
     **{k: f"http://127.0.0.1:{p}" for k, p in HOST_PORTS.items()},

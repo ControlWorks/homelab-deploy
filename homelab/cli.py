@@ -8,6 +8,7 @@ import sys
 from datetime import datetime
 from . import __version__
 from .catalog import SERVICES, DEFAULTS, ADMIN_LINKS
+from .ports import resolve_ports
 from .engine import Settings, DeployError, plan, deploy, action, backup, load_settings, MARKER
 
 def default_root() -> Path:
@@ -44,6 +45,15 @@ def main(argv=None) -> int:
     p.add_argument("--yes", action="store_true", help="Confirm temporary service interruption")
     p = sub.add_parser("connect-arr", help="Add local root folders and Prowlarr app links after onboarding")
     p.add_argument("--apps", nargs="+", choices=("radarr","sonarr"), required=True)
+    p.add_argument("--manual",action="store_true",help="Prompt for keys rather than discovering them")
+    sub.add_parser("preflight")
+    sub.add_parser("verify")
+    sub.add_parser("connect-qbit")
+    sub.add_parser("setup-monitors")
+    p=sub.add_parser("adguard-profile")
+    from .network import FILTERS
+    p.add_argument("--profile",choices=FILTERS,required=True)
+    p.add_argument("--custom-url",default="")
     sub.add_parser("catalog")
     sub.add_parser("links")
     args = parser.parse_args(argv)
@@ -57,21 +67,41 @@ def main(argv=None) -> int:
                 say(f"{k:18} {v.title}: {v.description}")
             say("tailscale: Install native via Prepare-Windows.ps1 -InstallTailscale")
         elif args.command == "links":
-            for k in load_settings(args.root).services:
-                if k in ADMIN_LINKS:
-                    say(f"{SERVICES[k].title}: {ADMIN_LINKS[k]}")
+            s=load_settings(args.root)
+            for k in s.services:
+                if k in ADMIN_LINKS:say(f"{SERVICES[k].title}: {s.local_url(k)}")
+            if "adguard" in s.services:say("AdGuard admin: "+s.local_url("adguard_admin"))
+        elif args.command=="preflight":
+            from .preflight import inspect_host,format_preflight
+            say(format_preflight(inspect_host(args.root)))
+        elif args.command=="verify":
+            from .health import verify
+            verify(args.root,say)
+        elif args.command=="connect-qbit":
+            from .integrations import connect_qbit
+            if confirmed("Add missing qBittorrent clients after setting the save path to /data/downloads?"):
+                connect_qbit(args.root,input("Local username: "),getpass.getpass("Local password: "),say)
+        elif args.command=="setup-monitors":
+            from .network import configure_kuma
+            if confirmed("Store local Kuma credentials in restricted files and start AutoKuma?"):
+                configure_kuma(args.root,input("Kuma username: "),getpass.getpass("Kuma password: "),say)
+        elif args.command=="adguard-profile":
+            from .network import configure_adguard
+            if confirmed("Apply additional DNS filters without changing router DNS?"):
+                configure_adguard(args.root,input("AdGuard username: "),getpass.getpass("AdGuard password: "),args.profile,args.custom_url,say)
         elif args.command in ("plan", "deploy"):
             s = load_settings(args.root) if args.existing else Settings(
                 args.root, args.media or args.root / "media", args.services, args.tz,
                 args.lan_ip, args.lan_plex, args.lan_dns)
+            s=resolve_ports(s)
             say(plan(s))
             if args.command == "deploy" and confirmed("Create/start selected Docker services?"):
                 deploy(s, say)
         elif args.command == "connect-arr":
             from .integrations import connect
             if confirmed("Add missing library folders and Prowlarr app links using local API keys?"):
-                pk=getpass.getpass("Prowlarr API key: ")
-                keys={k:getpass.getpass(k.capitalize()+" API key: ") for k in dict.fromkeys(args.apps)}
+                pk=getpass.getpass("Prowlarr API key: ") if args.manual else None
+                keys={k:(getpass.getpass(k.capitalize()+" API key: ") if args.manual else None) for k in dict.fromkeys(args.apps)}
                 connect(args.root,pk,keys,say)
         elif args.command == "backup":
             if confirmed("Temporarily stop this project's services and back up app configuration?"):

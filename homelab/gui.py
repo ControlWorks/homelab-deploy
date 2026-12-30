@@ -5,7 +5,7 @@ from pathlib import Path
 from datetime import datetime
 import os
 
-from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtCore import Qt, QThread, Signal, QUrl, QTimer
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
     QScrollArea, QFrame, QTabWidget, QMessageBox, QComboBox, QInputDialog
 )
 
-from .catalog import SERVICES, DEFAULTS, ADMIN_LINKS
+from .catalog import SERVICES, DEFAULTS, ADMIN_LINKS, PRESETS
 from .cli import default_root
-from .engine import Settings, DeployError, plan, deploy, action, backup, load_settings
+from .engine import Settings, DeployError, plan, deploy, action, backup, load_settings, docker_ready, verify_compose
+from .ports import resolve_ports
+from .preflight import inspect_host, format_preflight, launch_prerequisite
 
 STYLE = """
 QMainWindow,QWidget { background:#f5f6f8; color:#16263a; font-family:'Segoe UI'; font-size:13px; }
@@ -52,11 +54,13 @@ class Worker(QThread):
             self.outcome.emit(True, "Operation completed. Check output and service readiness.")
         except Exception as exc:
             self.outcome.emit(False, str(exc))
+        finally:
+            self.callback = None
 
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HomeLab Deploy 1.0")
+        self.setWindowTitle("HomeLab Deploy 1.1 beta")
         self.resize(1060, 790)
         self.setMinimumSize(870, 700)
         self.worker = None
@@ -70,13 +74,14 @@ class Main(QMainWindow):
         head = QFrame(objectName="header")
         hl = QVBoxLayout(head); hl.setContentsMargins(22,16,22,16)
         hl.addWidget(QLabel("HomeLab Deploy", objectName="heading"))
-        hl.addWidget(QLabel("Windows 11  •  Reproducible infrastructure  •  Version 1.0", objectName="subtitle"))
+        hl.addWidget(QLabel("Windows 11  •  Reproducible infrastructure  •  Version 1.1 beta", objectName="subtitle"))
         shell.addWidget(head)
         self.tabs = QTabWidget()
         shell.addWidget(self.tabs, 1)
+        self.build_check()
         self.build_deploy()
-        self.build_manage()
         self.build_onboarding()
+        self.build_manage()
         self.status = QLabel("Ready — preview makes no changes.", objectName="hint")
         shell.addWidget(self.status)
         self.setCentralWidget(body)
@@ -107,6 +112,29 @@ class Main(QMainWindow):
         layout.addLayout(row)
         return field
 
+    def build_check(self):
+        page=QWidget();layout=QVBoxLayout(page);layout.setContentsMargins(17,14,17,14)
+        self.label("Check your laptop first",layout)
+        self.hint("Scan hardware and local Docker readiness. New deployment only. WSL 2 and Docker Desktop require owner approval and may require a restart.",layout)
+        row=QHBoxLayout()
+        self.button("Scan PC",self.scan_pc,row,True)
+        self.button("Install WSL 2…",lambda:self.prerequisite("wsl"),row)
+        self.button("Install Docker Desktop…",lambda:self.prerequisite("docker"),row)
+        layout.addLayout(row)
+        self.pc_output=QPlainTextEdit();self.pc_output.setReadOnly(True)
+        layout.addWidget(self.pc_output,1)
+        self.button("Continue to service selection",lambda:self.tabs.setCurrentIndex(1),layout,True)
+        self.tabs.addTab(page,"1  Check PC")
+
+    def scan_pc(self):
+        root=Path(self.root.text())
+        self.launch(lambda log: log(format_preflight(inspect_host(root))),target=self.pc_output)
+
+    def prerequisite(self,kind):
+        if self.confirm("Install "+kind,"Open the official Windows installation command in a visible terminal? Review prompts and licenses. Restart manually if required."):
+            try:launch_prerequisite(kind)
+            except Exception as e:self.error(str(e))
+
     def build_deploy(self):
         page=QWidget(); outer=QHBoxLayout(page); outer.setContentsMargins(17,14,17,14)
         left=QVBoxLayout(); left.setSpacing(9); right=QVBoxLayout()
@@ -124,6 +152,8 @@ class Main(QMainWindow):
         self.ip = QLineEdit(); self.ip.setPlaceholderText("Private IPv4, e.g. 192.168.1.50"); left.addWidget(self.ip)
         self.hint("Administrative web interfaces stay on localhost. Router DNS and firewall are never changed.", left)
         self.label("Choose services", right)
+        row=QHBoxLayout();self.preset=QComboBox();self.preset.addItems(PRESETS);self.preset.setCurrentText("Media server")
+        row.addWidget(self.preset,1);self.button("Apply preset",self.apply_preset,row);right.addLayout(row)
         scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
         content=QWidget(); grid=QVBoxLayout(content); grid.setContentsMargins(4,0,4,0); grid.setSpacing(2)
         for key, app in SERVICES.items():
@@ -134,11 +164,16 @@ class Main(QMainWindow):
             grid.addWidget(check)
         grid.addStretch()
         scroll.setWidget(content); right.addWidget(scroll,1)
-        self.hint("PlexTraktSync and iSponsorBlockTV are staged until paired. Tailscale is installed separately as a Windows client.", right)
+        self.hint("AutoKuma, PlexTraktSync and iSponsorBlockTV are staged until authorized. Tailscale is installed separately as a Windows client.", right)
         self.hint("Optional download clients are independent; Prowlarr can search without either.", right)
         row=QHBoxLayout(); self.button("Preview plan", self.preview, row); self.button("Deploy", self.install, row, True); left.addLayout(row)
         left.addStretch()
-        self.tabs.addTab(page,"Deploy")
+        self.tabs.addTab(page,"2  Select & deploy")
+
+    def apply_preset(self):
+        for key,check in self.checks.items():check.setChecked(key in PRESETS[self.preset.currentText()])
+        if not self.checks["plex"].isChecked():self.lan_plex.setChecked(False)
+        if not self.checks["adguard"].isChecked():self.lan_dns.setChecked(False)
 
     def refresh_media(self):
         if self.media.text() == str(default_root() / "media"):
@@ -157,28 +192,90 @@ class Main(QMainWindow):
         self.output=QPlainTextEdit(); self.output.setReadOnly(True)
         self.output.setPlaceholderText("Preview your plan or run an operation to see details.")
         layout.addWidget(self.output,1)
-        self.tabs.addTab(page,"Operations & logs")
+        self.tabs.addTab(page,"4  Operations & logs")
 
     def build_onboarding(self):
-        page=QWidget(); layout=QVBoxLayout(page); layout.setContentsMargins(17,14,17,14)
-        self.label("Open services",layout)
-        self.hint("Open after deployment. These links are for this laptop only; check Status to confirm whether a service is running.",layout)
+        scroll=QScrollArea();scroll.setWidgetResizable(True)
+        page=QWidget();layout=QVBoxLayout(page);layout.setContentsMargins(17,14,17,14)
+        self.label("Open deployed services",layout)
+        self.hint("Create your own admin accounts and complete each app's first-run wizard. Links use your saved local ports.",layout)
         grid=QGridLayout()
-        for i,(key,url) in enumerate(ADMIN_LINKS.items()):
+        for i,key in enumerate(k for k in ADMIN_LINKS if k!="adguard_admin"):
             btn=QPushButton(SERVICES[key].title)
-            btn.clicked.connect(lambda checked=False, u=url:QDesktopServices.openUrl(QUrl(u)))
-            grid.addWidget(btn,i//3,i%3); self.buttons.append(btn)
+            btn.clicked.connect(lambda checked=False,k=key:self.open_app(k))
+            grid.addWidget(btn,i//3,i%3);self.buttons.append(btn)
         layout.addLayout(grid)
-        self.button("AdGuard admin (after wizard: internal port 80)", lambda:QDesktopServices.openUrl(QUrl("http://127.0.0.1:8081")),layout)
-        self.button("Connect Prowlarr to Radarr/Sonarr…",self.connect_arr,layout)
-        self.label("Initial authorization",layout)
-        self.hint("Plex: claim and add /data/movies, /data/tv. Radarr/Sonarr: create authentication and root folders. Prowlarr: add authorized indexers and connect apps using their own API keys. Pulsarr and SuggestArr: complete their onboarding. Uptime Kuma: create account and monitors.", layout)
-        self.hint("For PlexTraktSync or iSponsorBlockTV, follow docs/FIRST-RUN.md in the package, then activate the service here. Avoid sharing tokens or backup archives.", layout)
-        row=QHBoxLayout()
-        self.staged=QComboBox(); self.staged.addItems(["plextraktsync","isponsorblocktv"])
-        row.addWidget(self.staged); self.button("Activate after setup",self.activate,row); layout.addLayout(row)
-        layout.addStretch()
-        self.tabs.addTab(page,"Onboarding")
+        row=QHBoxLayout();self.button("AdGuard admin (after wizard)",lambda:self.open_app("adguard_admin"),row);self.button("Verify service reachability",self.verify_apps,row,True);layout.addLayout(row)
+        self.label("Connect media services",layout)
+        self.button("Auto-connect Prowlarr + Arr (discover local keys)",self.connect_arr,layout,True)
+        self.button("Manual Arr keys (fallback)",lambda:self.connect_arr(manual=True),layout)
+        self.button("Connect qBittorrent to Arr…",self.connect_qbit,layout)
+        self.hint("Choose authorized indexers in Prowlarr. In qBittorrent, create credentials and set /data/downloads as the save path. Plex, Pulsarr and SuggestArr still require your account, root folders and quality/profile choices.",layout)
+        self.label("Networking and monitoring",layout)
+        self.button("Create automatic Kuma monitors…",self.setup_monitors,layout,True)
+        self.button("Apply AdGuard filter profile…",self.adguard,layout)
+        self.button("Install Tailscale…",lambda:self.prerequisite("tailscale"),layout)
+        self.hint("Create Kuma's admin account and finish the AdGuard wizard first. Router DNS is not changed. Use your exact optional YouTube filter URL; filtering may break playback.",layout)
+        self.label("Optional account and TV pairing",layout)
+        row=QHBoxLayout();self.staged=QComboBox();self.staged.addItems(["plextraktsync","isponsorblocktv"])
+        row.addWidget(self.staged);self.button("Activate after setup",self.activate,row);layout.addLayout(row)
+        self.button("Show pairing commands",self.pairing,layout)
+        self.hint("iSponsorBlockTV pairs with supported TV devices. It is not a universal mobile or YouTube ad blocker.",layout)
+        layout.addStretch();scroll.setWidget(page);self.tabs.addTab(scroll,"3  Connect & monitor")
+
+    def open_app(self,key):
+        try:
+            s=load_settings(Path(self.root.text()))
+            actual="adguard" if key=="adguard_admin" else key
+            if actual not in s.services:raise DeployError("This app was not selected in the deployment.")
+            QDesktopServices.openUrl(QUrl(s.local_url(key)))
+        except Exception as e:self.error(str(e))
+
+    def verify_apps(self):
+        from .health import verify
+        root=Path(self.root.text());self.launch(lambda log:verify(root,log))
+
+    def credentials(self,title):
+        u,ok=QInputDialog.getText(self,title,"Local app username")
+        if not ok or not u:return None
+        p,ok=QInputDialog.getText(self,title,"Local app password",QLineEdit.EchoMode.Password)
+        return (u,p) if ok and p else None
+
+    def connect_qbit(self):
+        from .integrations import connect_qbit
+        if not self.confirm("qBittorrent","Have you set a private admin password and /data/downloads as the save path? Add missing clients to all running managed Arr apps and test their connections?"):return
+        creds=self.credentials("qBittorrent")
+        if creds:
+            root=Path(self.root.text());self.launch(lambda log:connect_qbit(root,*creds,log))
+
+    def setup_monitors(self):
+        from .network import configure_kuma
+        if not self.confirm("Automatic monitors","Finish Kuma's account setup first. AutoKuma will manage generated monitors only. Store its local login in restricted project files?"):return
+        creds=self.credentials("Uptime Kuma")
+        if creds:
+            root=Path(self.root.text());self.launch(lambda log:configure_kuma(root,*creds,log))
+
+    def adguard(self):
+        from .network import FILTERS,configure_adguard
+        profile,ok=QInputDialog.getItem(self,"AdGuard profile","Select add-only filter profile",list(FILTERS),0,False)
+        if not ok:return
+        extra,ok=QInputDialog.getText(self,"Optional custom blocklist","Public HTTPS URL for your optional exact YouTube list (blank skips it)")
+        if not ok:return
+        if not self.confirm("Apply filters","Only use reputable lists you trust. Filtering can break websites and video playback. Existing filters stay unchanged. Proceed?"):return
+        creds=self.credentials("AdGuard Home")
+        if creds:
+            root=Path(self.root.text());self.launch(lambda log:configure_adguard(root,*creds,profile,extra,log))
+
+    def pairing(self):
+        try:
+            s=load_settings(Path(self.root.text()))
+            if self.staged.currentText() not in s.services:raise DeployError("Select and deploy this service first.")
+            verify_compose(s)
+            cmds=("docker compose -f compose.json run --rm plextraktsync login\n"
+                  "docker compose -f compose.json run --rm plextraktsync trakt-login" if self.staged.currentText()=="plextraktsync"
+                  else "docker compose -f compose.json run --rm isponsorblocktv --setup-cli")
+            QMessageBox.information(self,"Pair in PowerShell",f"Open PowerShell in {s.root} and run:\n\n{cmds}\n\nFollow upstream prompts. Activate after successful authorization.")
+        except Exception as e:self.error(str(e))
 
     def settings(self):
         return Settings(Path(self.root.text()), Path(self.media.text()),
@@ -199,8 +296,9 @@ class Main(QMainWindow):
 
     def preview(self):
         try:
-            self.output.setPlainText(plan(self.settings()))
-            self.tabs.setCurrentIndex(1)
+            self.preview_settings=resolve_ports(self.settings())
+            self.output.setPlainText(plan(self.preview_settings))
+            self.tabs.setCurrentIndex(3)
             self.status.setText("Plan ready. No files created or services changed.")
         except Exception as e: self.error(str(e))
 
@@ -209,11 +307,17 @@ class Main(QMainWindow):
 
     def install(self):
         try:
-            s=self.settings()
+            s=resolve_ports(self.settings())
             summary=plan(s)
         except Exception as e:
             self.error(str(e));return
-        if self.confirm("Confirm deployment",f"Deploy {len(s.services)} services into {s.root}?\nDocker Desktop must be running. Existing unrelated services won't be stopped."):
+        dialog=QMessageBox(self);dialog.setWindowTitle("Review deployment")
+        dialog.setText(f"Deploy {len(s.services)} services into {s.root}?")
+        dialog.setInformativeText("Expand details to review the exact port mappings. Docker Desktop must be running; existing services will not be stopped.")
+        dialog.setDetailedText(summary)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        if dialog.exec()==QMessageBox.StandardButton.Yes:
             self.output.setPlainText(summary)
             self.launch(lambda log:deploy(s,log))
 
@@ -228,7 +332,7 @@ class Main(QMainWindow):
         if self.confirm("Activate staged service",f"Have you finished {key} authorization or device pairing?"):
             self.launch(lambda log:action(root,"activate",log,key))
 
-    def connect_arr(self):
+    def connect_arr(self,checked=False,manual=False):
         from .integrations import connect
         try:
             s=load_settings(Path(self.root.text()))
@@ -238,6 +342,8 @@ class Main(QMainWindow):
         if "prowlarr" not in s.services or not apps:
             self.error("Deploy Prowlarr and at least one of Radarr/Sonarr first.");return
         if not self.confirm("Connect local apps","Add missing library root folders and Prowlarr connections using the selected deployment. Existing connections will not be replaced. API keys remain in memory only in this installer."):return
+        if not manual:
+            self.launch(lambda log:connect(s.root,None,{app:None for app in apps},log));return
         pk,ok=QInputDialog.getText(self,"Prowlarr","API key (Settings → General)",QLineEdit.EchoMode.Password)
         if not ok or not pk:return
         keys={}
@@ -253,20 +359,22 @@ class Main(QMainWindow):
         if self.confirm("Back up configuration","This temporarily stops managed services, copies their app state, and restarts services that were running. Archives contain credentials and must remain private. Media is not included."):
             root=Path(self.root.text()); self.launch(lambda log:backup(root,Path(dest),log))
 
-    def launch(self,callback):
+    def launch(self,callback,target=None):
         if self.worker and self.worker.isRunning():return
-        self.tabs.setCurrentIndex(1)
-        self.output.appendPlainText("\n"+datetime.now().isoformat(timespec="seconds")+" • Operation started")
+        if target is None:self.tabs.setCurrentIndex(3)
+        target=target or self.output
+        self.current_output=target
+        target.appendPlainText("\n"+datetime.now().isoformat(timespec="seconds")+" • Operation started")
         for btn in self.buttons:btn.setEnabled(False)
         self.status.setText("Working… Docker output appears when each command exits.")
         self.worker=Worker(callback)
-        self.worker.output.connect(self.output.appendPlainText)
+        self.worker.output.connect(target.appendPlainText)
         self.worker.outcome.connect(self.finished)
         self.worker.start()
 
     def finished(self,ok,msg):
         for btn in self.buttons:btn.setEnabled(True)
-        self.output.appendPlainText(("DONE: " if ok else "ERROR: ")+msg)
+        self.current_output.appendPlainText(("DONE: " if ok else "ERROR: ")+msg)
         self.status.setText(msg)
         if not ok: self.error(msg)
 
@@ -286,6 +394,9 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     win=Main();win.show()
+    if "--smoke" in sys.argv:
+        assert win.tabs.count()==4 and len(win.checks)==len(SERVICES)
+        QTimer.singleShot(150,app.quit)
     return app.exec()
 
 if __name__=="__main__":

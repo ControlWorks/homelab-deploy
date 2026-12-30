@@ -20,7 +20,7 @@ from .catalog import SERVICES, DEFAULTS, HOST_PORTS, ADMIN_LINKS
 
 MARKER = "homelab.json"
 COMPOSE = "compose.json"
-SCHEMA = 1
+SCHEMA = 2
 HELPER_IMAGE = "alpine:3.22"
 Log = Callable[[str], None]
 
@@ -51,6 +51,7 @@ class Settings:
     lan_ip: str = ""
     lan_plex: bool = False
     lan_dns: bool = False
+    ports: tuple[tuple[str, int], ...] = ()
 
     def validated(self) -> Settings:
         root, media = safe_path(self.root), safe_path(self.media)
@@ -74,8 +75,29 @@ class Settings:
             raise DeployError("Select Plex before enabling LAN Plex.")
         if self.lan_dns and "adguard" not in self.services:
             raise DeployError("Select AdGuard before enabling LAN DNS.")
+        if "autokuma" in self.services and "uptime" not in self.services:
+            raise DeployError("AutoKuma requires Uptime Kuma.")
         selection = tuple(k for k in SERVICES if k in self.services)
-        return Settings(root, media, selection, self.tz, self.lan_ip if self.lan_plex or self.lan_dns else "", self.lan_plex, self.lan_dns)
+        expected = {k for k in selection if k in HOST_PORTS} | ({"adguard_admin"} if "adguard" in selection else set())
+        configured = dict(self.ports)
+        if self.ports and (len(configured)!=len(self.ports) or set(configured)!=expected or
+                len(set(configured.values()))!=len(configured) or
+                any(type(v)!=int or not 1024<=v<=65535 for v in configured.values())):
+            raise DeployError("Invalid saved host-port mappings.")
+        return Settings(root, media, selection, self.tz, self.lan_ip if self.lan_plex or self.lan_dns else "", self.lan_plex, self.lan_dns, tuple(sorted(configured.items())))
+
+    def host_port(self, key: str) -> int:
+        return dict(self.ports).get(key, HOST_PORTS[key])
+
+    def internal_port(self, key: str) -> int:
+        # qBittorrent requires matching WebUI mapping for its CSRF checks.
+        return self.host_port(key) if key=="qbittorrent" else SERVICES[key].port
+
+    def local_url(self,key: str) -> str:
+        return f"http://127.0.0.1:{self.host_port(key)}" + ("/web" if key=="plex" else "")
+
+    def internal_url(self,key: str) -> str:
+        return f"http://{key}:{self.internal_port(key)}"
 
     @property
     def project(self) -> str:
@@ -84,33 +106,33 @@ class Settings:
     def as_dict(self) -> dict:
         return {"schema": SCHEMA, "project": self.project, "root": str(self.root), "media": str(self.media),
                 "services": list(self.services), "tz": self.tz, "lan_ip": self.lan_ip,
-                "lan_plex": self.lan_plex, "lan_dns": self.lan_dns}
+                "lan_plex": self.lan_plex, "lan_dns": self.lan_dns, "ports": dict(self.ports)}
 
 def load_settings(root: Path) -> Settings:
     root = safe_path(root)
     try:
         raw = json.loads((root / MARKER).read_text(encoding="utf-8"))
         if raw["schema"] != SCHEMA:
-            raise DeployError("Unknown deployment schema.")
+            raise DeployError("This deployment uses another schema. Use v1.0 for older projects; v1.1 beta does not migrate active deployments.")
         for key in ("lan_plex", "lan_dns"):
             if not isinstance(raw[key], bool):
                 raise DeployError("Invalid deployment marker.")
         result = Settings(Path(raw["root"]), Path(raw["media"]), tuple(raw["services"]), raw["tz"],
-                          raw["lan_ip"], raw["lan_plex"], raw["lan_dns"]).validated()
+                          raw["lan_ip"], raw["lan_plex"], raw["lan_dns"], tuple(raw.get("ports",{}).items())).validated()
         if result.root != root or result.project != raw["project"]:
             raise DeployError("Deployment moved or does not belong to this folder; do not operate on it.")
         return result
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise DeployError(f"No valid managed deployment at {root}.") from exc
 
-def ensure_owned(s: Settings) -> bool:
+def ensure_owned(s: Settings, check_settings: bool = True) -> bool:
     if not s.root.exists():
         return False
     if not s.root.is_dir():
         raise DeployError("Deployment location is not a directory.")
     if (s.root / MARKER).is_file():
         existing = load_settings(s.root)
-        if existing != s:
+        if check_settings and existing != s:
             raise DeployError("Existing deployment settings differ. Open the existing deployment or choose a new folder. v1 does not migrate settings.")
         return True
     if any(s.root.iterdir()):
@@ -137,7 +159,7 @@ def compose_model(settings: Settings) -> dict:
                "environment": {"TZ": s.tz}, "volumes": [],
                "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}}
         if app.port:
-            svc["ports"] = [port("127.0.0.1", HOST_PORTS[k], app.port)]
+            svc["ports"] = [port("127.0.0.1", s.host_port(k), s.internal_port(k))]
         for name, target in app.volumes:
             out["volumes"][name] = {}
             svc["volumes"].append(mount(name, target))
@@ -146,23 +168,36 @@ def compose_model(settings: Settings) -> dict:
         if k in {"plex", "radarr", "sonarr"}:
             svc["volumes"].append(mount(s.media.as_posix(), "/data", "bind", k == "plex"))
         if k == "plex" and s.lan_plex:
-            svc["ports"].append(port(s.lan_ip, 32400, 32400))
-            svc["environment"]["ADVERTISE_IP"] = f"http://{s.lan_ip}:32400/"
+            svc["ports"].append(port(s.lan_ip, s.host_port(k), 32400))
+            svc["environment"]["ADVERTISE_IP"] = f"http://{s.lan_ip}:{s.host_port(k)}/"
         if k == "qbittorrent":
-            svc["environment"]["WEBUI_PORT"] = "8080"
+            svc["environment"]["WEBUI_PORT"] = str(s.internal_port(k))
             svc["volumes"].append(mount((s.media / "downloads").as_posix(), "/data/downloads", "bind"))
         if k == "rdtclient":
             svc["volumes"].append(mount((s.media / "downloads").as_posix(), "/data/downloads", "bind"))
         if k == "adguard":
-            svc["ports"].append(port("127.0.0.1", 8081, 80))
+            svc["ports"].append(port("127.0.0.1", s.host_port("adguard_admin"), 80))
             for host in ["127.0.0.1"] + ([s.lan_ip] if s.lan_dns else []):
                 for proto in ("tcp", "udp"):
                     svc["ports"].append(port(host, 53, 53, proto))
         if k == "homepage":
-            svc["environment"]["HOMEPAGE_ALLOWED_HOSTS"] = "localhost:3000,127.0.0.1:3000"
+            svc["environment"]["HOMEPAGE_ALLOWED_HOSTS"] = f"localhost:{s.host_port(k)},127.0.0.1:{s.host_port(k)}"
             svc["volumes"].append(mount((s.root / "homepage").as_posix(), "/app/config", "bind"))
         if app.setup:
             svc["profiles"] = [k]
+        if k == "autokuma":
+            svc["environment"].update({
+                "AUTOKUMA__KUMA__URL": "http://uptime:3001",
+                "AUTOKUMA__KUMA__USERNAME": "@/run/secrets/kuma_user",
+                "AUTOKUMA__KUMA__PASSWORD": "@/run/secrets/kuma_password",
+                "AUTOKUMA__STATIC_MONITORS": "/monitors",
+                "AUTOKUMA__DOCKER__ENABLED": "false",
+                "AUTOKUMA__FILES__ENABLED": "true",
+                "AUTOKUMA__ON_DELETE": "keep",
+            })
+            svc["volumes"].append(mount((s.root / "monitors").as_posix(), "/monitors", "bind", True))
+            svc["secrets"]=["kuma_user","kuma_password"]
+            out["secrets"]={key:{"file":(s.root/"private"/key).as_posix()} for key in svc["secrets"]}
         if k == "plextraktsync":
             svc["command"] = "watch"
         if not svc["volumes"]:
@@ -173,11 +208,26 @@ def compose_model(settings: Settings) -> dict:
 def dashboard_model(s: Settings) -> list:
     groups = {}
     for key in s.services:
-        if key == "homepage" or key not in ADMIN_LINKS:
+        if key == "homepage" or key not in HOST_PORTS:
             continue
         app = SERVICES[key]
-        groups.setdefault(app.group, []).append({app.title: {"href": ADMIN_LINKS[key], "description": app.description}})
+        groups.setdefault(app.group, []).append({app.title: {"href": s.local_url("adguard_admin" if key=="adguard" else key), "description": app.description}})
     return [{name: entries} for name, entries in groups.items()]
+
+def monitor_model(s: Settings) -> dict:
+    out={}
+    for key in s.services:
+        if key in {"autokuma","uptime","plextraktsync","isponsorblocktv"}:continue
+        app=SERVICES[key]
+        if app.port is None:continue
+        monitor={"name":app.title,"interval":60,"max_retries":2}
+        if key in {"homepage","plex","pulsarr"}:
+            path={"homepage":"/","plex":"/identity","pulsarr":"/health"}[key]
+            monitor.update(type="http",url=s.internal_url(key)+path)
+        else:
+            monitor.update(type="port",hostname=key,port=53 if key=="adguard" else s.internal_port(key))
+        out["homelab-"+key]=monitor
+    return out
 
 def plan(s: Settings) -> str:
     s = s.validated()
@@ -192,6 +242,8 @@ def plan(s: Settings) -> str:
             lines.append(f"  {mapping['host_ip']}:{mapping['published']}/{mapping['protocol']} → {mapping['target']}")
         if SERVICES[k].setup:
             lines.append("  staged only; requires interactive setup before activation")
+    if s.ports:
+        lines.append("Host ports are allocated and saved; internal service URLs are kept consistent.")
     lines += ["", "No router, system DNS, firewall, or existing service changes.",
               "Docker Desktop must be running in Linux-container mode.",
               "Accounts, credentials, indexers, and download authorization are configured by the owner.",
@@ -214,23 +266,39 @@ def atomic_json(path: Path, value) -> None:
 def materialize(s: Settings) -> None:
     s = s.validated()
     existing = ensure_owned(s)
-    # No overwriting compose or dashboard when rerunning. Detect unexpected modifications.
     if existing:
-        verify_compose(s)
-        return
-    s.root.mkdir(parents=True, exist_ok=True)
-    # Marker makes a partial generation resumable only after inspection; fail closed if missing.
-    for sub in ("movies", "tv", "downloads"):
-        (s.media / sub).mkdir(parents=True, exist_ok=True)
+        state=json.loads((s.root/MARKER).read_text(encoding="utf-8"))
+        if state.get("phase")=="ready":
+            verify_compose(s)
+            return
+        if state.get("phase")!="initializing":
+            raise DeployError("Unknown initialization state. Inspect the deployment folder.")
+    else:
+        s.root.mkdir(parents=True,exist_ok=True)
+        if any(s.root.iterdir()):
+            raise DeployError("Deployment folder is no longer empty.")
+        atomic_json(s.root/MARKER,{**s.as_dict(),"phase":"initializing"})
+    for sub in ("movies","tv","downloads"):
+        (s.media/sub).mkdir(parents=True,exist_ok=True)
+    def write_if_missing(path,value):
+        if not path.exists():atomic_json(path,value)
     if "homepage" in s.services:
-        folder = s.root / "homepage"
-        folder.mkdir()
-        atomic_json(folder / "services.yaml", dashboard_model(s))
-        atomic_json(folder / "settings.yaml", {"title": "HomeLab", "theme": "dark", "color": "slate"})
-        for name in ("bookmarks.yaml", "widgets.yaml"):
-            atomic_json(folder / name, [])
-    atomic_json(s.root / COMPOSE, compose_model(s))
-    atomic_json(s.root / MARKER, s.as_dict())
+        folder=s.root/"homepage";folder.mkdir(exist_ok=True)
+        write_if_missing(folder/"services.yaml",dashboard_model(s))
+        write_if_missing(folder/"settings.yaml",{"title":"HomeLab","theme":"dark","color":"slate"})
+        for name in ("bookmarks.yaml","widgets.yaml"):write_if_missing(folder/name,[])
+    if "autokuma" in s.services:
+        folder=s.root/"monitors";folder.mkdir(exist_ok=True)
+        for key,value in monitor_model(s).items():write_if_missing(folder/(key+".json"),value)
+        private=s.root/"private";private.mkdir(exist_ok=True,mode=0o700)
+        for key in ("kuma_user","kuma_password"):
+            path=private/key
+            if not path.exists():
+                fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);os.close(fd)
+    write_if_missing(s.root/COMPOSE,compose_model(s))
+    verify_compose(s)
+    atomic_json(s.root/MARKER,{**s.as_dict(),"phase":"ready"})
+
 
 def verify_compose(s: Settings) -> None:
     try:
@@ -241,7 +309,7 @@ def verify_compose(s: Settings) -> None:
         raise DeployError("Compose file differs from generated configuration. Refusing to run changed infrastructure.")
 
 def run(args: list[str], log: Log = print, cwd: Path | None = None, timeout: int = 1800,
-        capture: bool = False) -> str:
+        capture: bool = False, secret: bool = False) -> str:
     # No shell interpolation; commands exclude credentials. Do not dump environment values.
     log("$ " + " ".join(str(a) for a in args))
     try:
@@ -249,7 +317,7 @@ def run(args: list[str], log: Log = print, cwd: Path | None = None, timeout: int
                               encoding="utf-8", errors="replace", timeout=timeout, shell=False)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise DeployError(f"Command unavailable or timed out: {args[0]}") from e
-    if not capture or proc.returncode:
+    if not secret and (not capture or proc.returncode):
         for line in proc.stdout.splitlines():
             log(line)
     if proc.returncode:
@@ -258,7 +326,7 @@ def run(args: list[str], log: Log = print, cwd: Path | None = None, timeout: int
 
 def docker_ready(log: Log) -> None:
     if platform.system() != "Windows":
-        raise DeployError("Live provisioning is supported on Windows only in v1.0. Plans and tests can run elsewhere.")
+        raise DeployError("Live provisioning is supported on Windows only in v1.1 beta. Plans and tests can run elsewhere.")
     if not shutil.which("docker"):
         raise DeployError("Docker CLI not found. Install/start Docker Desktop, then reopen this app.")
     if os.getenv("DOCKER_HOST") or os.getenv("DOCKER_CONTEXT"):
@@ -276,12 +344,12 @@ def docker_ready(log: Log) -> None:
         raise DeployError("Use current Docker Desktop with Engine 28 or newer for localhost port isolation.")
     run(["docker", "compose", "version"], log, timeout=30)
 
-def compose(s: Settings, args: list[str], log: Log = print, *, all_profiles: bool = False, capture: bool = False) -> str:
+def compose(s: Settings, args: list[str], log: Log = print, *, all_profiles: bool = False, capture: bool = False, secret: bool = False) -> str:
     verify_compose(s)
     prefix = ["docker", "compose", "--project-name", s.project, "--file", str(s.root / COMPOSE)]
     if all_profiles:
         prefix += ["--profile", "*"]
-    return run(prefix + args, log, cwd=s.root, capture=capture)
+    return run(prefix + args, log, cwd=s.root, capture=capture, secret=secret)
 
 def running_keys(s: Settings, log: Log) -> set[str]:
     result = compose(s, ["ps", "--status", "running", "--services"], log, all_profiles=True, capture=True)
@@ -310,8 +378,9 @@ def deploy(s: Settings, log: Log = print) -> None:
     s = s.validated()
     existing = ensure_owned(s)
     docker_ready(log)
-    check_ports(s, existing, log)
-    if not existing:
+    ready = existing and json.loads((s.root/MARKER).read_text(encoding="utf-8")).get("phase")=="ready"
+    check_ports(s, ready, log)
+    if not existing or not ready:
         # Refuse even an orphaned Docker project with the same generated name.
         projects = run(["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={s.project}"], log, capture=True)
         volumes = run(["docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={s.project}"], log, capture=True)
@@ -348,6 +417,9 @@ def action(root: Path, verb: str, log: Log = print, service: str = "") -> None:
     elif verb == "activate":
         if service not in s.services or not SERVICES[service].setup:
             raise DeployError("Select a staged service in this deployment.")
+        if service=="autokuma":
+            for key in ("kuma_user","kuma_password"):
+                if not (s.root/"private"/key).read_bytes().strip():raise DeployError("Finish AutoKuma authorization first.")
         compose(s, ["up", "-d", "--pull", "missing", service], log)
     elif verb == "update":
         active = running_keys(s, log)
@@ -381,6 +453,8 @@ def backup(root: Path, dest: Path, log: Log = print) -> Path:
         shutil.copy2(s.root / COMPOSE, folder / COMPOSE)
         if (s.root / "homepage").is_dir():
             shutil.copytree(s.root / "homepage", folder / "homepage")
+        if (s.root/"monitors").is_dir():
+            shutil.copytree(s.root/"monitors",folder/"monitors")
         for volume in volumes:
             target = f"{s.project}_{volume}"
             found = run(["docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={s.project}",
