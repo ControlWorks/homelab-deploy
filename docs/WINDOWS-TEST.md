@@ -18,3 +18,12 @@ Use a spare Windows 11 computer with no important data or existing services. For
 - [ ] Test restart Windows and Docker Desktop login startup. Check stopped services stay stopped. Test Update only with an app backup.
 - [ ] Run Windows build script; launch the unsigned EXE on a second Windows test machine using the whole distribution directory.
 - [ ] Pin reviewed image digests and record app versions before recommending the installer for daily use.
+
+## Additional v1.1 beta cases (pending)
+
+- Test on a fresh isolated Windows 11 x64 host, not your production home lab.
+- Scan before and after Docker/WSL installation. Test presets. Occupy a chosen web port with a harmless test process; confirm preview remaps it without stopping the process. Confirm DNS port 53 conflicts stop AdGuard deployment rather than changing the OS.
+- Test automatic local keys after onboarding, manual fallback, repeat add-only Arr connections, then test optional qBittorrent with owner-created credentials and authorized content.
+- Activate AutoKuma after creating a local Kuma account. Check monitor count, status and that no existing manual monitor is removed; intentionally stop one disposable service. Verify secret file permissions.
+- Apply an AdGuard profile after the wizard, repeat it, and verify enabled rules and DNS resolution. Do not change router DNS until a separate confirmed test.
+- Verify interrupted initialization and rerun; back up the isolated project, check archive hashes and confirm services restart. Do not share archives: persistent app data may include login secrets. AutoKuma credential files are intentionally excluded from backups; reauthorize after recovery.

@@ -37,3 +37,12 @@ There is no one-click restore or migration in v1.0. Restore only from your own t
 - **Interrupted initial deployment:** if the project marker exists, load the existing deployment and rerun. If the marker is missing and files exist, the installer refuses unmanaged folders; inspect and use another empty folder instead of deleting by default.
 - **Changed settings:** v1 refuses reconfiguration of an existing project. Do not modify its generated compose file; if you want to customize manually, back up and maintain the customized Compose outside this tool.
 - **Docker network:** choose trusted private networks only; VPNs, Windows firewall or IP changes may affect published ports. The app does not make firewall exceptions or configure dynamic DNS.
+
+## v1.1 beta compatibility and secrets
+
+The schema is distinct from v1.0; existing deployments are refused, not migrated.
+Use a new folder on a fresh test host. Saved ports and service selection are immutable.
+AutoKuma uses restricted project-local files; do not copy them to public storage.
+Backup archives omit these two password files, but named volumes may still contain
+credentials. Reauthorize AutoKuma after recovery. Review the actual Actions and
+clean Windows test results before relying on the beta.
