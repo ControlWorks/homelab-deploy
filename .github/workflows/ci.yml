@@ -1,4 +1,4 @@
-name: HomeLab beta checks
+name: HomeLab release checks
 on:
   push:
   pull_request:
@@ -54,7 +54,7 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Packaged GUI exited $($proc.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
-          name: HomeLabDeploy-v1.1-beta-Windows-unsigned
+          name: HomeLabDeploy-v1.0-rc1-Windows-unsigned
           path: |
             dist/HomeLabDeploy
             docs
