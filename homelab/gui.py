@@ -60,7 +60,7 @@ class Worker(QThread):
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("HomeLab Deploy 1.1 beta")
+        self.setWindowTitle("HomeLab Deploy 1.0 release candidate")
         self.resize(1060, 790)
         self.setMinimumSize(870, 700)
         self.worker = None
@@ -74,7 +74,7 @@ class Main(QMainWindow):
         head = QFrame(objectName="header")
         hl = QVBoxLayout(head); hl.setContentsMargins(22,16,22,16)
         hl.addWidget(QLabel("HomeLab Deploy", objectName="heading"))
-        hl.addWidget(QLabel("Windows 11  •  Reproducible infrastructure  •  Version 1.1 beta", objectName="subtitle"))
+        hl.addWidget(QLabel("Windows 11  •  Reproducible infrastructure  •  Version 1.0 RC", objectName="subtitle"))
         shell.addWidget(head)
         self.tabs = QTabWidget()
         shell.addWidget(self.tabs, 1)
@@ -216,6 +216,8 @@ class Main(QMainWindow):
         self.button("Apply AdGuard filter profile…",self.adguard,layout)
         self.button("Install Tailscale…",lambda:self.prerequisite("tailscale"),layout)
         self.hint("Create Kuma's admin account and finish the AdGuard wizard first. Router DNS is not changed. Use your exact optional YouTube filter URL; filtering may break playback.",layout)
+        self.hint("Maintainerr: create your own connections, review rules and simulate before enabling any deletion. Beszel: pair the native Windows agent and add your media drive to EXTRA_FILESYSTEMS. Speedtest Tracker: change initial credentials and configure alerts on your own thresholds. See docs/FIRST-RUN.md.",layout)
+        self.button("Beszel Windows agent guide",lambda:QDesktopServices.openUrl(QUrl("https://beszel.dev/guide/agent-installation")),layout)
         self.label("Optional account and TV pairing",layout)
         row=QHBoxLayout();self.staged=QComboBox();self.staged.addItems(["plextraktsync","isponsorblocktv"])
         row.addWidget(self.staged);self.button("Activate after setup",self.activate,row);layout.addLayout(row)

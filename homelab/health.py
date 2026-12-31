@@ -1,5 +1,6 @@
 """Read-only service reachability checks; not a replacement for authenticated tests."""
 import socket
+import shutil
 import urllib.request
 import urllib.error
 from .engine import load_settings,docker_ready,running_keys
@@ -15,6 +16,12 @@ def probe_http(url):
 
 def verify(root,log=print):
     s=load_settings(root);docker_ready(log);active=running_keys(s,log)
+    for folder in (s.root,s.media):
+        try:
+            usage=shutil.disk_usage(folder)
+            pct=(usage.used/usage.total*100) if usage.total else 0
+            log(f"Host storage {folder}: {usage.free/1024**3:.1f} GiB free; {pct:.1f}% used"+(" — LOW SPACE" if pct>=85 else ""))
+        except OSError:log(f"Cannot inspect host storage {folder}")
     for key in s.services:
         if key not in active:
             log(f"{SERVICES[key].title}: "+("staged/stopped" if SERVICES[key].setup else "stopped"));continue

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import base64
+import secrets
 import ipaddress
 import json
 import os
@@ -91,7 +93,7 @@ class Settings:
 
     def internal_port(self, key: str) -> int:
         # qBittorrent requires matching WebUI mapping for its CSRF checks.
-        return self.host_port(key) if key=="qbittorrent" else SERVICES[key].port
+        return self.host_port(key) if key=="qbittorrent" else (80 if key=="speedtest" else SERVICES[key].port)
 
     def local_url(self,key: str) -> str:
         return f"http://127.0.0.1:{self.host_port(key)}" + ("/web" if key=="plex" else "")
@@ -113,7 +115,7 @@ def load_settings(root: Path) -> Settings:
     try:
         raw = json.loads((root / MARKER).read_text(encoding="utf-8"))
         if raw["schema"] != SCHEMA:
-            raise DeployError("This deployment uses another schema. Use v1.0 for older projects; v1.1 beta does not migrate active deployments.")
+            raise DeployError("This deployment uses another schema. Use the version that created the deployment; this fresh-install release does not migrate active deployments.")
         for key in ("lan_plex", "lan_dns"):
             if not isinstance(raw[key], bool):
                 raise DeployError("Invalid deployment marker.")
@@ -180,6 +182,13 @@ def compose_model(settings: Settings) -> dict:
             for host in ["127.0.0.1"] + ([s.lan_ip] if s.lan_dns else []):
                 for proto in ("tcp", "udp"):
                     svc["ports"].append(port(host, 53, 53, proto))
+        if k == "beszel":
+            svc["environment"]["APP_URL"] = s.local_url(k)
+        if k == "speedtest":
+            svc["environment"].update(PUID="1000", PGID="1000", DB_CONNECTION="sqlite",
+                APP_URL=s.local_url(k), APP_TIMEZONE=s.tz, SPEEDTEST_SCHEDULE="6 */2 * * *",
+                PUBLIC_DASHBOARD="false")
+            svc["env_file"] = [(s.root / "private" / "speedtest.env").as_posix()]
         if k == "homepage":
             svc["environment"]["HOMEPAGE_ALLOWED_HOSTS"] = f"localhost:{s.host_port(k)},127.0.0.1:{s.host_port(k)}"
             svc["volumes"].append(mount((s.root / "homepage").as_posix(), "/app/config", "bind"))
@@ -248,6 +257,12 @@ def plan(s: Settings) -> str:
               "Docker Desktop must be running in Linux-container mode.",
               "Accounts, credentials, indexers, and download authorization are configured by the owner.",
               "Images use upstream release tags (not immutable digests)."]
+    if "speedtest" in s.services:
+        lines.append("Speedtest Tracker runs a bandwidth test every two hours; deselect it on metered connections.")
+    if "beszel" in s.services:
+        lines.append("Beszel needs native Windows agent pairing before host/drive metrics or alarms are available.")
+    if "maintainerr" in s.services:
+        lines.append("Maintainerr has no preconfigured rules or account links; review retention and backups before enabling deletion.")
     if "pulsarr" in s.services and not {"plex", "radarr", "sonarr"} <= set(s.services):
         lines.append("Note: Pulsarr needs Plex and a configured Radarr/Sonarr for useful operation.")
     return "\n".join(lines)
@@ -287,6 +302,14 @@ def materialize(s: Settings) -> None:
         write_if_missing(folder/"services.yaml",dashboard_model(s))
         write_if_missing(folder/"settings.yaml",{"title":"HomeLab","theme":"dark","color":"slate"})
         for name in ("bookmarks.yaml","widgets.yaml"):write_if_missing(folder/name,[])
+    if "speedtest" in s.services:
+        private=s.root/"private";private.mkdir(exist_ok=True,mode=0o700)
+        keyfile=private/"speedtest.env"
+        if not keyfile.exists():
+            fd=os.open(keyfile,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"w",encoding="utf-8") as f:
+                f.write("APP_KEY=base64:"+base64.b64encode(secrets.token_bytes(32)).decode("ascii")+"\n")
+        verify_speedtest_key(s)
     if "autokuma" in s.services:
         folder=s.root/"monitors";folder.mkdir(exist_ok=True)
         for key,value in monitor_model(s).items():write_if_missing(folder/(key+".json"),value)
@@ -300,7 +323,17 @@ def materialize(s: Settings) -> None:
     atomic_json(s.root/MARKER,{**s.as_dict(),"phase":"ready"})
 
 
+def verify_speedtest_key(s: Settings) -> None:
+    if "speedtest" not in s.services:return
+    try:
+        raw=(s.root/"private"/"speedtest.env").read_text(encoding="utf-8").strip()
+        if not raw.startswith("APP_KEY=base64:") or len(base64.b64decode(raw.removeprefix("APP_KEY=base64:"),validate=True))!=32:
+            raise ValueError
+    except (OSError, ValueError) as exc:
+        raise DeployError("Speedtest encryption key is missing or invalid. Restore the original private key; do not regenerate it for an existing deployment.") from exc
+
 def verify_compose(s: Settings) -> None:
+    verify_speedtest_key(s)
     try:
         actual = json.loads((s.root / COMPOSE).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -326,7 +359,7 @@ def run(args: list[str], log: Log = print, cwd: Path | None = None, timeout: int
 
 def docker_ready(log: Log) -> None:
     if platform.system() != "Windows":
-        raise DeployError("Live provisioning is supported on Windows only in v1.1 beta. Plans and tests can run elsewhere.")
+        raise DeployError("Live provisioning is supported on Windows only in this release. Plans and tests can run elsewhere.")
     if not shutil.which("docker"):
         raise DeployError("Docker CLI not found. Install/start Docker Desktop, then reopen this app.")
     if os.getenv("DOCKER_HOST") or os.getenv("DOCKER_CONTEXT"):
@@ -453,6 +486,9 @@ def backup(root: Path, dest: Path, log: Log = print) -> Path:
         shutil.copy2(s.root / COMPOSE, folder / COMPOSE)
         if (s.root / "homepage").is_dir():
             shutil.copytree(s.root / "homepage", folder / "homepage")
+        if "speedtest" in s.services:
+            (folder/"private").mkdir(mode=0o700)
+            shutil.copy2(s.root/"private"/"speedtest.env",folder/"private"/"speedtest.env")
         if (s.root/"monitors").is_dir():
             shutil.copytree(s.root/"monitors",folder/"monitors")
         for volume in volumes:

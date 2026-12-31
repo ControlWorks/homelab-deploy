@@ -23,15 +23,18 @@ SERVICES = {
     "adguard": Service("AdGuard Home", "adguard/adguardhome:latest", 3000, "DNS filtering; no router changes", (("adguard_conf", "/opt/adguardhome/conf"), ("adguard_work", "/opt/adguardhome/work")), "Network"),
     "uptime": Service("Uptime Kuma", "louislam/uptime-kuma:2", 3001, "Service availability and alerts", (("uptime_data", "/app/data"),), "Infrastructure"),
     "autokuma": Service("AutoKuma", "ghcr.io/bigboot/autokuma:2.0.0", None, "Create Uptime Kuma monitors from generated files; requires Kuma login", (("autokuma_data", "/data"),), "Infrastructure", True),
+    "maintainerr": Service("Maintainerr", "ghcr.io/maintainerr/maintainerr:latest", 6246, "Media retention rules; owner must review before enabling deletion", (("maintainerr_data", "/opt/data"),)),
+    "beszel": Service("Beszel Hub", "henrygd/beszel:latest", 8090, "Host monitoring; pair a native Windows agent separately", (("beszel_data", "/beszel_data"),), "Infrastructure"),
+    "speedtest": Service("Speedtest Tracker", "lscr.io/linuxserver/speedtest-tracker:latest", 8765, "Internet performance history; tests every two hours", (("speedtest_config", "/config"),), "Infrastructure"),
     "homepage": Service("Homepage", "ghcr.io/gethomepage/homepage:latest", 3000, "Local dashboard", (), "Infrastructure"),
     "plextraktsync": Service("PlexTraktSync", "ghcr.io/taxel/plextraktsync:latest", None, "Account login before background sync", (("trakt_config", "/app/config"),), "Media", True),
     "isponsorblocktv": Service("iSponsorBlockTV", "ghcr.io/dmunozv04/isponsorblocktv:latest", None, "Pair your TV before starting", (("sponsor_data", "/app/data"),), "Network", True),
 }
 PRESETS = {
     "Lightweight media": ("plex","radarr","sonarr","prowlarr","homepage"),
-    "Media server": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","qbittorrent","uptime","autokuma","homepage"),
-    "Network essentials": ("adguard","uptime","autokuma","homepage","isponsorblocktv"),
-    "Complete home lab": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","qbittorrent","adguard","uptime","autokuma","homepage","plextraktsync","isponsorblocktv"),
+    "Media server": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","maintainerr","qbittorrent","uptime","autokuma","homepage"),
+    "Network essentials": ("adguard","uptime","autokuma","beszel","speedtest","homepage","isponsorblocktv"),
+    "Complete home lab": ("plex","radarr","sonarr","prowlarr","pulsarr","suggestarr","maintainerr","qbittorrent","adguard","uptime","autokuma","beszel","speedtest","homepage","plextraktsync","isponsorblocktv"),
 }
 DEFAULTS = PRESETS["Media server"]
 HOST_PORTS = {k: s.port for k, s in SERVICES.items() if s.port}
