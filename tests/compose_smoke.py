@@ -13,18 +13,18 @@ def main():
         raise SystemExit("Refusing nondefault Docker context.")
     with tempfile.TemporaryDirectory(prefix="homelab-ci-") as tmp:
         root=Path(tmp)/"server"
-        s=resolve_ports(Settings(root,root/"media",("radarr","sonarr","prowlarr","homepage","uptime","autokuma","qbittorrent")))
+        s=resolve_ports(Settings(root,root/"media",("radarr","sonarr","prowlarr","homepage","uptime","autokuma","qbittorrent","maintainerr","beszel","speedtest")))
         materialize(s)
         # LinuxServer containers write as UID/GID 1000. This isolated Linux test
         # explicitly assigns ownership of its disposable media mount only.
         subprocess.run(["sudo","chown","-Rh","1000:1000","--",str(s.media)],check=True,timeout=30)
         base=["docker","compose","-p",s.project,"-f",str(root/"compose.json")]
         def run(*args):subprocess.run([*base,*args],check=True,timeout=600)
-        services=("radarr","sonarr","prowlarr","homepage","uptime","qbittorrent")
+        services=("radarr","sonarr","prowlarr","homepage","uptime","qbittorrent","maintainerr","beszel","speedtest")
         try:
             run("--profile","*","config","--quiet")
             run("up","-d","--pull","always",*services)
-            pending=set(services);deadline=time.monotonic()+240
+            pending=set(services);deadline=time.monotonic()+360
             while pending and time.monotonic()<deadline:
                 for key in list(pending):
                     state=probe_http(s.local_url(key))
