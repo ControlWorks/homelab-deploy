@@ -11,3 +11,5 @@ homelab.json
 compose.json
 media/
 backups/
+
+private/
