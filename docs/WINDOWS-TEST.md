@@ -27,3 +27,11 @@ Use a spare Windows 11 computer with no important data or existing services. For
 - Activate AutoKuma after creating a local Kuma account. Check monitor count, status and that no existing manual monitor is removed; intentionally stop one disposable service. Verify secret file permissions.
 - Apply an AdGuard profile after the wizard, repeat it, and verify enabled rules and DNS resolution. Do not change router DNS until a separate confirmed test.
 - Verify interrupted initialization and rerun; back up the isolated project, check archive hashes and confirm services restart. Do not share archives: persistent app data may include login secrets. AutoKuma credential files are intentionally excluded from backups; reauthorize after recovery.
+
+
+## RC1 monitoring acceptance
+- [ ] Launch Maintainerr, leave rules off, connect test apps and simulate a non-destructive rule.
+- [ ] Launch Beszel Hub, pair a Windows native agent and confirm the actual media-drive reading; test an alert.
+- [ ] Launch Speedtest Tracker on mapped port, change initial credentials, run a test, verify schedule and test threshold notification.
+- [ ] Confirm the encryption key survives a restart and private backup.
+- [ ] Confirm new app links and Kuma monitor definitions; check actual media-drive free space from Verify.

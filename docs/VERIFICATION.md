@@ -15,3 +15,7 @@
 - [AdGuard Home known filters](https://adguardteam.github.io/HostlistsRegistry/)
 - [HaGeZi](https://github.com/hagezi/dns-blocklists)
 - [iSponsorBlockTV](https://github.com/dmunozv04/iSponsorBlockTV)
+
+
+## v1.0 RC1 gate
+The 43 local unit tests (including five new monitoring/security tests) and compilation are the local checks. Actual Windows native agent, speedtest notifications and Maintainerr rule behavior remain untested. The RC1 workflow must pass its isolated Linux smoke and Windows packaging checks before final release. Clean Windows host validation is still required; do not represent the RC as a stable or tested production installer.

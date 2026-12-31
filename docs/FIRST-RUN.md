@@ -50,7 +50,7 @@ Manual fallback: inside Prowlarr Settings → Apps, add Radarr and/or Sonarr. En
 
 **RDTClient (optional):** this is one documented Debrid client option; there was not enough evidence to verify that it was the exact software used on the reference server. Confirm it supports your intended provider and select it only if wanted. Create its local admin credentials, use your own provider account and configure download/mapped paths consistently as `/data/downloads`. Follow its vendor documentation for your provider and the supported Arr client protocol. Debrid service subscriptions, API keys and terms are independent of this project.
 
-Other downloader options, including Usenet clients, are not automated by v1.1 beta. No downloading is configured by default.
+Other downloader options, including Usenet clients, are not automated by this installer. No downloading is configured by default.
 
 ## 4. Pulsarr and SuggestArr
 
@@ -102,3 +102,12 @@ docker compose -f compose.json run --rm isponsorblocktv --setup-cli
 Follow the upstream pairing prompts and enter the owner's YouTube TV link code. Manual pairing is recommended because Docker Desktop may not support LAN discovery. If the image does not offer this CLI flag, consult the project's current [installation guide](https://github.com/dmunozv04/iSponsorBlockTV). Activate in the app once paired.
 
 Do not share configuration volumes or pairing codes. TV/client compatibility varies; sponsor skipping does not guarantee the removal of ordinary ads.
+
+
+## Whole-system monitoring and maintenance
+
+- **Maintainerr:** open its local link and complete initial auth and integration setup using the selected apps' container addresses (e.g. `http://radarr:7878`). Review and test rules before enabling any cleanup; confirm the exact scope and backup media. No rules or credentials are shipped. See https://docs.maintainerr.info/.
+- **Beszel:** open Hub, create its local administrator and add a system, then use the Windows section of https://beszel.dev/guide/agent-installation to enroll the native agent. Select the generated key/token and use the saved localhost Hub address as the outbound Hub URL. Do not open an inbound firewall port unless required and explicitly approved. A Docker/WSL agent alone does not prove physical Windows disk metrics. In the native service settings set `EXTRA_FILESYSTEMS` to your actual media-drive letters (such as `D:,E:`), following the guide. Verify the drive capacity and free space against Windows Explorer. Configure disk usage warnings (e.g. 85% warning and 95% critical as supported), CPU/RAM alarms and a notification destination, then test delivery.
+- **Speedtest Tracker:** open the local dashboard, follow the upstream first-login instructions, immediately rotate initial credentials, configure speed/latency thresholds for your actual internet plan and connect notifications. The installer stages a two-hour test schedule by default; avoid this preset on metered connections. A test consumes bandwidth and measures the whole path, not proof of ISP throttling. See https://docs.speedtest-tracker.dev/getting-started/installation/using-docker-compose and https://docs.speedtest-tracker.dev/getting-started/environment-variables.
+- **Central alerts:** configure the same private Discord destination independently in each supported tool; do not put webhook keys into the installer or repository. Test alerts and recovery. Kuma checks app reachability, not every application function. The Verify button also reports actual Windows free space for your selected paths, but is a manual snapshot, not continuous monitoring.
+- **Dashboard:** Homepage is populated with selected local app links. Use the installer's Connect & monitor tab and this first-run guide for onboarding. Live widget/API configuration remains manual.

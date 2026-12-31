@@ -38,11 +38,15 @@ There is no one-click restore or migration in v1.0. Restore only from your own t
 - **Changed settings:** v1 refuses reconfiguration of an existing project. Do not modify its generated compose file; if you want to customize manually, back up and maintain the customized Compose outside this tool.
 - **Docker network:** choose trusted private networks only; VPNs, Windows firewall or IP changes may affect published ports. The app does not make firewall exceptions or configure dynamic DNS.
 
-## v1.1 beta compatibility and secrets
+## Release candidate compatibility and secrets
 
 The schema is distinct from v1.0; existing deployments are refused, not migrated.
 Use a new folder on a fresh test host. Saved ports and service selection are immutable.
 AutoKuma uses restricted project-local files; do not copy them to public storage.
 Backup archives omit these two password files, but named volumes may still contain
 credentials. Reauthorize AutoKuma after recovery. Review the actual Actions and
-clean Windows test results before relying on the beta.
+clean Windows test results before relying on this candidate.
+
+
+### Speedtest encryption key
+The generated `private/speedtest.env` is unique per deployment and included in private configuration backups. Never share it or commit it. Retain it with the Speedtest database; missing/corrupt keys block operations instead of silently generating replacements. Windows inherits filesystem permissions from the user folder; do not deploy into a publicly writable directory. When restoring, keep the original key with the database and follow the recovery guide.
